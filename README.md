@@ -2,7 +2,7 @@
 
 # PlacingService
 
-A client-side module for Roblox that handles object previewing, grid snapping, rotation, and placement validation.
+A client-side module for Roblox that handles object previewing, grid snapping, rotation, and placement validation
 
 ---
 
@@ -27,19 +27,19 @@ PlacingService.Rotate(Vector3.yAxis)
 ## API
 
 ### `PlacingService.SetPreview(instance: BasePart | Model)`
-Starts a live preview bound to `RenderStep`. Automatically cancels any existing preview.
+Starts a live preview bound to `RenderStep`. Automatically cancels any existing preview
 
 ### `PlacingService.GetPreview(): Instance?`
-Returns the current preview instance, or `nil` if none is active.
+Returns the current preview instance, or `nil` if none is active
 
 ### `PlacingService.Rotate(axis: Vector3)`
-Rotates the preview by `RotationUnit` degrees around the given axis.
+Rotates the preview by `RotationUnit` degrees around the given axis
 
 ### `PlacingService.GetTargetCF(): CFrame?`
-Returns the snapped `CFrame` the preview would be placed at based on the current mouse position.
+Returns the snapped `CFrame` the preview would be placed at based on the current mouse position
 
 ### `PlacingService.Cancel()`
-Cancels and destroys the current preview, resetting all internal state.
+Cancels and destroys the current preview, resetting all internal state
 
 ---
 
