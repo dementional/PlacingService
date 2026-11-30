@@ -10,8 +10,6 @@ local ParamsBuilder = require(libraries.ParamsBuilder)
 
 const CAN_OVERLAP_WITH_OTHER_PARTS: boolean = Settings.CanOverlapWithOtherParts
 
-const MAX_NAME_LENGTH: number = 100
-
 type Params = ParamsBuilder.Params
 
 export type PlaceInfo = {
@@ -102,13 +100,6 @@ function Validation.ReadPlaceInfo(arguments: any): PlaceInfo?
 
 	if typeof(objectName) ~= "string" then return nil end
 	if typeof(CF) ~= "CFrame" then return nil end
-
-	local nameLength: number = #objectName
-	local isNameValid: boolean =
-		nameLength > 0
-		and nameLength <= MAX_NAME_LENGTH
-
-	if not isNameValid then return nil end
 
 	local isCFrameFinite: boolean = Utility.General.IsCFrameFinite(CF)
 	if not isCFrameFinite then return nil end
