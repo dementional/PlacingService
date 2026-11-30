@@ -18,6 +18,17 @@ function General.IsPointInPart(part: BasePart, point: Vector3): boolean
 		and math.abs(relativePoint.Z) < part.Size.Z / 2
 end
 
+function General.IsCFrameFinite(CF: CFrame): boolean
+	local components: { number } = { CF:GetComponents() }
+
+	for _, component: number in components do
+		local isFinite: boolean = math.isfinite(component)
+		if not isFinite then return false end
+	end
+
+	return true
+end
+
 function General.Weld(part0: BasePart, part1: BasePart): WeldConstraint
 	local weldConstraint: WeldConstraint = Instance.new("WeldConstraint")
 	weldConstraint.Part0 = part0

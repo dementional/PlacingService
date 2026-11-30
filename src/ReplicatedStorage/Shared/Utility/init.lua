@@ -1,5 +1,7 @@
 local General = require(script.General)
+local Model = require(script.Model)
 
 return {
-	General = General
+	General = General,
+	Model = Model
 }

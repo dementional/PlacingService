@@ -29,7 +29,7 @@ local canPlaceColor: Color3 = Settings.CanPlaceColor
 local cannotPlaceColor: Color3 = Settings.CannotPlaceColor
 
 local previewTrove: Trove = Trove.new()
-local renderedEvent: Signal<Instance, number, boolean> = PlacingService.Rendered
+local renderedEvent: Signal<Instance, CFrame, boolean> = PlacingService.Rendered
 
 type Trove = Trove.Trove
 type Signal<T...> = LemonSignal.Signal<T...>
@@ -68,17 +68,22 @@ for _, object: Instance in shared.Assets:GetChildren() do
 				local preview: Instance? = PlacingService.GetPreview()
 				if not preview then return end
 
-				local CF: CFrame = PlacingService._CF
+				local CF: CFrame? = PlacingService.CFrame
 				local canPlace: boolean = PlacingService.CanPlace
 				
-				if not canPlace then return end
+				if not (
+					CF
+					and canPlace
+					)
+				then
+					return end
 
 				local objectName: string = object.Name
 
 				preview:PivotTo(CF)
 				events.Remotes.Place:FireServer({
 					ObjectName = objectName,
-					CF = CF
+					CFrame = CF
 				})
 				
 				if UserInputS:IsKeyDown(Enum.KeyCode.LeftControl) then return end

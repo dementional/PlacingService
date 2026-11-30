@@ -1,14 +1,11 @@
 local UserInputS = game:GetService("UserInputService")
-local CollectionS = game:GetService("CollectionService")
 local RepS = game:GetService("ReplicatedStorage")
-local RunS = game:GetService("RunService")
-local Players = game:GetService("Players")
 
 local modules = script:FindFirstAncestor("Modules")
 local shared = RepS.Shared
-local events = RepS.Events
 
 local libraries = RepS.Libraries
+local internal = script.Internal
 
 local Utility = require(shared.Utility)
 local Settings = require(shared.Settings)
@@ -17,240 +14,373 @@ local Trove = require(libraries.Trove)
 local LemonSignal = require(libraries.LemonSignal)
 local ParamsBuilder = require(libraries.ParamsBuilder)
 
-local player: Player = Players.LocalPlayer
-local camera: Camera = workspace.CurrentCamera
-
 local Validation = require(shared.Modules.Validation)
 
-local PlacingUtility = require(script.PlacingUtility)
-local ControlModule: { any } = require(player.PlayerScripts.PlayerModule)
-ControlModule = ControlModule:GetControls()
+local Snapping = require(internal.Snapping)
+local Preview = require(internal.Preview)
+
+local camera: Camera = workspace.CurrentCamera
+
+const GRID_UNIT: number = Settings.GridUnit
+const ROTATION_UNIT: number = Settings.RotationUnit
+
+const AREA_TAG: string = Settings.AreaTag
+const AREA_HEIGHT: number = Settings.AreaHeight
+
+const LERP_SPEED: number = Settings.LerpSpeed
+const EPSILON: number = 1e-4
 
 local currentTrove: Trove = Trove.new()
 
 local placementStartedEvent: Signal<> = LemonSignal.new()
 local placementEndedEvent: Signal<> = LemonSignal.new()
 
-local renderedEvent: Signal<Instance, number, boolean> = LemonSignal.new()
+local renderedEvent: Signal<Instance, CFrame, boolean> = LemonSignal.new()
 
 type Trove = Trove.Trove
 type Signal<T...> = LemonSignal.Signal<T...>
 type Params = ParamsBuilder.Params
 
 local PlacingService = {
-	Preview = nil,
-	
+	CFrame = nil,
+
 	CanPlace = false,
 	CanRender = true,
-	
+
 	GridUnit = nil,
 	RaycastParams = nil,
-	
-	_RotationCF = CFrame.identity,
-	
+
 	PlacementStarted = placementStartedEvent,
 	PlacementEnded = placementEndedEvent,
-	
+
 	Rendered = renderedEvent
 }
 
-function PlacingService.Rotate(axis: Vector3)
-	local rotationUnit: number = Settings.RotationUnit
-
-	PlacingService._RotationCF *= CFrame.fromAxisAngle(axis, math.rad(rotationUnit))
+function PlacingService.GetPreview(): Instance?
+	local preview: Instance? = PlacingService._Preview
+	return preview
 end
 
-function PlacingService.GetTargetCF(): CFrame?
-	local gridUnitOverride: number? = PlacingService.GridUnit
-	local gridUnit: number = if gridUnitOverride then gridUnitOverride
-		else Settings.GridUnit
-	
-	local raycastParams: RaycastParams = PlacingService.RaycastParams
+function PlacingService.GetLimits(rangeX: NumberRange, rangeZ: NumberRange): (NumberRange, NumberRange)
+	local cornersInPivot: { Vector3 } = PlacingService._CornersInPivot or {}
+	local rotationCF: CFrame = PlacingService._RotationCFrame or CFrame.identity
+
+	local minCornerX: number, maxCornerX: number = 0, 0
+	local minCornerZ: number, maxCornerZ: number = 0, 0
+
+	for _, cornerInPivot: Vector3 in cornersInPivot do
+		local rotatedCorner: Vector3 = rotationCF:VectorToWorldSpace(cornerInPivot)
+		local cornerX: number = rotatedCorner.X
+		local cornerZ: number = rotatedCorner.Z
+
+		minCornerX = math.min(minCornerX, cornerX)
+		maxCornerX = math.max(maxCornerX, cornerX)
+		minCornerZ = math.min(minCornerZ, cornerZ)
+		maxCornerZ = math.max(maxCornerZ, cornerZ)
+	end
+
+	local lowX: number = rangeX.Min - minCornerX
+	local highX: number = rangeX.Max - maxCornerX
+	local lowZ: number = rangeZ.Min - minCornerZ
+	local highZ: number = rangeZ.Max - maxCornerZ
+
+	local middleX: number = (lowX + highX) / 2
+	local middleZ: number = (lowZ + highZ) / 2
+
+	local limitX: NumberRange = if lowX <= highX then NumberRange.new(lowX, highX) else NumberRange.new(middleX)
+	local limitZ: NumberRange = if lowZ <= highZ then NumberRange.new(lowZ, highZ) else NumberRange.new(middleZ)
+
+	return limitX, limitZ
+end
+
+function PlacingService.GetAreaLimits(area: BasePart): (NumberRange, NumberRange)
+	local areaSize: Vector3 = area.Size
+
+	local halfX: number = areaSize.X / 2
+	local halfZ: number = areaSize.Z / 2
+
+	local rangeX: NumberRange = NumberRange.new(-halfX, halfX)
+	local rangeZ: NumberRange = NumberRange.new(-halfZ, halfZ)
+	local limitX: NumberRange, limitZ: NumberRange = PlacingService.GetLimits(rangeX, rangeZ)
+
+	return limitX, limitZ
+end
+
+function PlacingService.GetHit(): (RaycastResult?, Vector3?)
+	local raycastParams: RaycastParams? = PlacingService.RaycastParams
+	if not raycastParams then return nil end
+
 	local raycastResult: RaycastResult? = Utility.General.GetMouseResult(raycastParams)
-	
+	local hitPos: Vector3? = if raycastResult then raycastResult.Position else nil
+	local hitArea: BasePart? = if hitPos then Validation.GetArea(hitPos) else nil
+
+	if
+		raycastResult
+		and hitPos
+		and hitArea
+	then
+		PlacingService._Area = hitArea
+		return raycastResult, hitPos
+	end
+
+	local areas: { BasePart } = Validation.GetAreas()
+	local area: BasePart? = PlacingService._Area or areas[1]
+
+	if not area then return nil end
+
+	local areaCF: CFrame = area.CFrame
+	local areaSize: Vector3 = area.Size
+
+	local topCF: CFrame = areaCF * CFrame.new(0, areaSize.Y / 2, 0)
+	local topPos: Vector3 = topCF.Position
+	local upVector: Vector3 = topCF.UpVector
+
+	local mousePos: Vector2 = UserInputS:GetMouseLocation()
+	local ray: Ray = camera:ViewportPointToRay(mousePos.X, mousePos.Y)
+
+	local rayOrigin: Vector3 = ray.Origin
+	local rayDirection: Vector3 = ray.Direction
+	local facing: number = rayDirection:Dot(upVector)
+
+	if facing > -EPSILON then return nil end
+
+	local distance: number = (topPos - rayOrigin):Dot(upVector) / facing
+	local planePos: Vector3 = rayOrigin + rayDirection * distance
+
+	local localPos: Vector3 = topCF:PointToObjectSpace(planePos)
+	local localX: number = localPos.X
+	local localZ: number = localPos.Z
+
+	local limitX: NumberRange, limitZ: NumberRange = PlacingService.GetAreaLimits(area)
+
+	local clampedX: number = math.clamp(localX, limitX.Min, limitX.Max)
+	local clampedZ: number = math.clamp(localZ, limitZ.Min, limitZ.Max)
+
+	local clampedLocalPos: Vector3 = Vector3.new(clampedX, AREA_HEIGHT, clampedZ)
+	local downOrigin: Vector3 = topCF:PointToWorldSpace(clampedLocalPos)
+	local downDirection: Vector3 = upVector * -AREA_HEIGHT * 2
+	local downRaycastResult: RaycastResult? = workspace:Raycast(downOrigin, downDirection, raycastParams)
+
+	if not downRaycastResult then return nil end
+
+	local targetPos: Vector3 = downRaycastResult.Position
+	return downRaycastResult, targetPos
+end
+
+function PlacingService.GetTargetCFrame(): CFrame?
+	local preview: Instance? = PlacingService.GetPreview()
+	if not preview then return nil end
+
+	local raycastResult: RaycastResult?, targetPos: Vector3? = PlacingService.GetHit()
+
 	if not (
 		raycastResult
-		and raycastResult.Instance
+		and targetPos
 		)
 	then
-		return end
+		return nil end
 
 	local hitInstance: Instance = raycastResult.Instance
 	local hitPos: Vector3 = raycastResult.Position
-	
-	local hitInstanceCF: CFrame = hitInstance:GetPivot()
-	local hitInstancePos: Vector3 = hitInstanceCF.Position
-
 	local normal: Vector3 = raycastResult.Normal
 
-	local upVector: Vector3 = normal
-	local rightVector: Vector3 = hitInstanceCF.RightVector
-	local lookVector: Vector3
+	if not (hitInstance:IsA("BasePart")) then return nil end
 
-	if math.abs(upVector:Dot(rightVector)) > 0.999 then rightVector = hitInstanceCF.LookVector end
+	local gridUnitOverride: number? = PlacingService.GridUnit
+	local gridUnit: number = gridUnitOverride or GRID_UNIT
 
-	rightVector = (rightVector - upVector * rightVector:Dot(upVector)).Unit
-	lookVector = rightVector:Cross(upVector).Unit
+	local size: Vector3 = PlacingService._Size
+	local rotationCF: CFrame = PlacingService._RotationCFrame
 
-	local preview: Instance? = PlacingService.GetPreview()
-	if not preview then return end
+	local gridCF: CFrame = hitInstance.CFrame
+	local surfaceCF: CFrame = Snapping.GetSurfaceCFrame(gridCF, normal)
 
-	local _, previewSize: Vector3 = (function()
-		if preview:IsA("Model") then
-			local CF: CFrame, size: Vector3 = preview:GetBoundingBox()
-			return CF, size
-		else
-			local CF: CFrame, size: Vector3 = preview:GetPivot(), preview.Size
-			return CF, size
-		end
-	end)()
+	local upVector: Vector3 = surfaceCF.UpVector
+	local rightVector: Vector3 = surfaceCF.RightVector
+	local lookVector: Vector3 = surfaceCF.ZVector
 
-	local surfaceCF: CFrame = CFrame.fromMatrix(Vector3.zero, rightVector, upVector, lookVector)
-	local rotationCF: CFrame = PlacingService._RotationCF
-	
-	local finalRotation: CFrame = surfaceCF * rotationCF
+	local snapRightVector: Vector3, snapLookVector: Vector3, sizeX: number, sizeZ: number =
+		Snapping.GetSnapAxes(surfaceCF, rotationCF, size)
 
-	local rotatedSize: Vector3 = rotationCF:VectorToWorldSpace(previewSize)
-	local sizeX: number, sizeY: number, sizeZ: number = math.abs(rotatedSize.X), math.abs(rotatedSize.Y), math.abs(rotatedSize.Z)
-	
-	local relativePos: Vector3 = hitPos - hitInstanceCF.Position
+	local hitUpVector: Vector3 = gridCF.UpVector
+	local facingUp: number = normal:Dot(hitUpVector)
+	local isOnArea: boolean =
+		hitInstance:HasTag(AREA_TAG)
+		and facingUp > 1 - EPSILON
+
+	local gridPos: Vector3 = gridCF.Position
+	local faceRangeU: NumberRange?
+	local faceRangeV: NumberRange?
+
+	if not isOnArea then
+		gridPos, faceRangeU, faceRangeV = Snapping.GetFaceRanges(hitInstance, hitPos, gridPos, surfaceCF)
+	end
+
+	local relativePos: Vector3 = targetPos - gridPos
 
 	local height: number = relativePos:Dot(upVector)
 	local tangentU: number = relativePos:Dot(rightVector)
 	local tangentV: number = relativePos:Dot(lookVector)
 
-	local snappedTangentU: number = PlacingUtility.SnapToGrid(tangentU, gridUnit, sizeX)
-	local snappedTangentV: number = PlacingUtility.SnapToGrid(tangentV, gridUnit, sizeZ)
+	local snapU: number = relativePos:Dot(snapRightVector)
+	local snapV: number = relativePos:Dot(snapLookVector)
 
-	local snappedPos: Vector3 = hitInstancePos + (upVector * height) + (rightVector * snappedTangentU) + (lookVector * snappedTangentV)
-	local offsetDistance: number = (
-		math.abs(finalRotation.RightVector:Dot(upVector)) * previewSize.X +
-		math.abs(finalRotation.UpVector:Dot(upVector)) * previewSize.Y +
-		math.abs(finalRotation.LookVector:Dot(upVector)) * previewSize.Z
-	) / 2
+	local snappedU: number = Snapping.SnapToGrid(snapU, gridUnit, sizeX)
+	local snappedV: number = Snapping.SnapToGrid(snapV, gridUnit, sizeZ)
+	local snappedOffset: Vector3 = snapRightVector * snappedU + snapLookVector * snappedV
 
-	local finalPos: Vector3 = snappedPos + (upVector * offsetDistance)
-	local finalCF: CFrame = CFrame.new(finalPos) * finalRotation
-	
+	local snappedTangentU: number = snappedOffset:Dot(rightVector)
+	local snappedTangentV: number = snappedOffset:Dot(lookVector)
+
+	if isOnArea then
+		local limitX: NumberRange, limitZ: NumberRange = PlacingService.GetAreaLimits(hitInstance)
+
+		local clampedTangentU: number = math.clamp(snappedTangentU, limitX.Min, limitX.Max)
+		local clampedTangentV: number = math.clamp(snappedTangentV, limitZ.Min, limitZ.Max)
+
+		snappedTangentU = Snapping.SnapToEdges(tangentU, clampedTangentU, limitX)
+		snappedTangentV = Snapping.SnapToEdges(tangentV, clampedTangentV, limitZ)
+	elseif
+		faceRangeU
+		and faceRangeV
+	then
+		local limitU: NumberRange, limitV: NumberRange = PlacingService.GetLimits(faceRangeU, faceRangeV)
+
+		snappedTangentU = Snapping.SnapToTravel(tangentU, limitU, gridUnit)
+		snappedTangentV = Snapping.SnapToTravel(tangentV, limitV, gridUnit)
+	end
+
+	local snappedPos: Vector3 = gridPos + (upVector * height) + (rightVector * snappedTangentU) + (lookVector * snappedTangentV)
+	local finalCF: CFrame = PlacingService.GetFinalCFrame(surfaceCF, snappedPos, upVector)
+
 	return finalCF
 end
 
-function PlacingService.Render(deltaTime: number): CFrame?	
-	local canRender: boolean = PlacingService.CanRender
-	local preview: Instance? = PlacingService.GetPreview()
-	
-	if not (
-		canRender
-		and preview
-		)
-	then
-		return end
-	
-	local CF: CFrame = PlacingService._CF
-	local targetCF: CFrame? = PlacingService.GetTargetCF() or CF
+function PlacingService.GetFinalCFrame(
+	surfaceCF: CFrame,
+	snappedPos: Vector3,
+	upVector: Vector3
+): CFrame
+	local rotationCF: CFrame = PlacingService._RotationCFrame
+	local cornersInPivot: { Vector3 }? = PlacingService._CornersInPivot
+	local finalCF: CFrame = Snapping.GetFinalCFrame(surfaceCF, rotationCF, cornersInPivot, snappedPos, upVector)
 
-	if not targetCF then return end
-	
-	local _, previewSize: Vector3 = (function()
-		if preview:IsA("Model") then
-			local CF: CFrame, size: Vector3 = preview:GetBoundingBox()
-			return CF, size
-		else
-			local CF: CFrame, size: Vector3 = preview:GetPivot(), preview.Size
-			return CF, size
-		end
-	end)()
-	
-	preview:PivotTo(targetCF)
-	PlacingService._CF = targetCF
-
-	local hasValidPlacement: boolean = Validation.HasValidPlacement(preview)
-	PlacingService.CanPlace = hasValidPlacement
-	
-	local lerpSpeed: number = Settings.LerpSpeed
-	local alpha: number = 1 - math.exp(-lerpSpeed * deltaTime)
-	
-	local visualCF: CFrame? = PlacingService._VisualCF
-	if not visualCF then
-		visualCF = targetCF
-		
-		PlacingService._VisualCF = visualCF
-		PlacingService._PreviousVisualPos = visualCF.Position
-	else
-		visualCF = visualCF:Lerp(targetCF, alpha)
-		PlacingService._VisualCF = visualCF
-	end
-
-	local visualPos: Vector3 = visualCF.Position
-	local previousVisualPos: Vector3 = PlacingService._PreviousVisualPos
-	
-	local visualCF: CFrame = CFrame.new(visualPos) * targetCF.Rotation
-	PlacingService._PreviousVisualPos = visualPos
-
-	preview:PivotTo(visualCF)
-	renderedEvent:Fire(preview, targetCF, hasValidPlacement)
-end
-
-function PlacingService.PreparePreview(instance: Instance)
-	local newPreview: Instance = instance:Clone()
-
-	PlacingService.Preview = newPreview
-	PlacingUtility.ModifyPreview(newPreview)
-	
-	newPreview.Parent = workspace.Temp
-
-	local targetCF: CFrame? = PlacingService.GetTargetCF()
-	if not targetCF then return end
-
-	newPreview:PivotTo(targetCF)
-end
-
-function PlacingService.GetPreview(): Instance?
-	local preview: Instance? = PlacingService.Preview
-
-	return preview
+	return finalCF
 end
 
 function PlacingService.SetPreview(instance: Instance)
 	PlacingService.Cancel()
-	PlacingService.RaycastParams = (function()
-		local raycastParams: RaycastParams = RaycastParams.new()
-		local params: Params = ParamsBuilder.new(raycastParams)
-		
-		params:Include(workspace.Objects)
-		params:Include(workspace.Other)
 
-		return raycastParams
-	end)()
-	
-	PlacingService.PreparePreview(instance)
+	local raycastParams: RaycastParams = RaycastParams.new()
+	local params: Params = ParamsBuilder.new(raycastParams)
+	local areas: { BasePart } = Validation.GetAreas()
 
-	currentTrove:Clean()
+	params:Include(workspace.Objects)
+	params:Include(workspace.Other)
+
+	for _, area: BasePart in areas do
+		params:Include(area)
+	end
+
+	PlacingService.RaycastParams = raycastParams
+	PlacingService._Params = params
+
+	PlacingService.UpdatePreview(instance)
 	currentTrove:BindToRenderStep("Render", Enum.RenderPriority.Camera.Value, PlacingService.Render)
-	
+
 	placementStartedEvent:Fire()
+end
+
+function PlacingService.UpdatePreview(instance: Instance)
+	local newPreview: Instance = instance:Clone()
+	local pivot: CFrame = newPreview:GetPivot()
+	local size: Vector3, cornersInPivot: { Vector3 } = Utility.Model.GetLocalBoundingBox(newPreview, pivot)
+
+	local tempFolder: Folder = workspace.Temp
+	local params: Params = PlacingService._Params
+
+	PlacingService._Preview = newPreview
+	PlacingService._CornersInPivot = cornersInPivot
+	PlacingService._Size = size
+	PlacingService._RotationCFrame = PlacingService._RotationCFrame or CFrame.identity
+	PlacingService._VisualCFrame = nil
+
+	Preview.Modify(newPreview)
+
+	newPreview.Parent = tempFolder
+	params:Exclude(newPreview)
+
+	currentTrove:Add(newPreview)
+
+	local targetCF: CFrame? = PlacingService.GetTargetCFrame()
+	if not targetCF then return end
+
+	newPreview:PivotTo(targetCF)
+	PlacingService.CFrame = targetCF
+end
+
+function PlacingService.Render(deltaTime: number)
+	local canRender: boolean = PlacingService.CanRender
+	if not canRender then return end
+
+	local preview: Instance? = PlacingService.GetPreview()
+	if not preview then return end
+
+	local targetCF: CFrame? = PlacingService.GetTargetCFrame() or PlacingService.CFrame
+	if not targetCF then return end
+
+	preview:PivotTo(targetCF)
+
+	local hasValidPlacement: boolean = Validation.HasValidPlacement(preview)
+
+	PlacingService.CanPlace = hasValidPlacement
+	PlacingService.CFrame = targetCF
+
+	local alpha: number = 1 - math.exp(-LERP_SPEED * deltaTime)
+	local visualCF: CFrame? = PlacingService._VisualCFrame
+	local newVisualCF: CFrame = if visualCF then visualCF:Lerp(targetCF, alpha) else targetCF
+
+	local visualPos: Vector3 = newVisualCF.Position
+	local finalVisualCF: CFrame = CFrame.new(visualPos) * targetCF.Rotation
+
+	PlacingService._VisualCFrame = newVisualCF
+
+	preview:PivotTo(finalVisualCF)
+	renderedEvent:Fire(preview, targetCF, hasValidPlacement)
+end
+
+function PlacingService.Rotate(axis: Vector3)
+	local rotationCF: CFrame = PlacingService._RotationCFrame or CFrame.identity
+	local rotationAngle: number = math.rad(ROTATION_UNIT)
+	local rotation: CFrame = CFrame.fromAxisAngle(axis, rotationAngle)
+
+	PlacingService._RotationCFrame = rotationCF * rotation
 end
 
 function PlacingService.Cancel()
 	local preview: Instance? = PlacingService.GetPreview()
-	if not preview then return end
-	
+	local wasPlacing: boolean = preview ~= nil
+
 	currentTrove:Clean()
-	
+
+	PlacingService.CFrame = nil
+
 	PlacingService.CanPlace = false
-	
+
 	PlacingService.GridUnit = nil
 	PlacingService.RaycastParams = nil
-	
-	PlacingService._RotationCF = CFrame.identity
-	
-	PlacingService._VisualCF = nil
-	PlacingService._CF = nil
-	
-	preview:Destroy()
-	PlacingService.Preview = nil
-	
-	placementEndedEvent:Fire()
+
+	PlacingService._Preview = nil
+	PlacingService._Params = nil
+	PlacingService._Area = nil
+	PlacingService._RotationCFrame = nil
+	PlacingService._CornersInPivot = nil
+	PlacingService._Size = nil
+	PlacingService._VisualCFrame = nil
+
+	if wasPlacing then placementEndedEvent:Fire() end
 end
+
+PlacingService.GetTargetCF = PlacingService.GetTargetCFrame
 
 return PlacingService
