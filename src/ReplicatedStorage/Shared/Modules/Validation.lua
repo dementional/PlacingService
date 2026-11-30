@@ -1,4 +1,3 @@
-local CollectionS = game:GetService("CollectionService")
 local RepS = game:GetService("ReplicatedStorage")
 
 local shared = RepS.Shared
@@ -11,10 +10,6 @@ local ParamsBuilder = require(libraries.ParamsBuilder)
 
 const CAN_OVERLAP_WITH_OTHER_PARTS: boolean = Settings.CanOverlapWithOtherParts
 
-const AREA_TAG: string = Settings.AreaTag
-const AREA_HEIGHT: number = Settings.AreaHeight
-
-const BOUNDS_EPSILON: number = 1e-2
 const MAX_NAME_LENGTH: number = 100
 
 type Params = ParamsBuilder.Params
@@ -59,86 +54,6 @@ local function IsInGroup(part: BasePart, group: { Instance }): boolean
 	return false
 end
 
-function Validation.GetAreas(): { BasePart }
-	local areas: { BasePart } = {}
-
-	for _, area: Instance in CollectionS:GetTagged(AREA_TAG) do
-		if not (area:IsA("BasePart")) then continue end
-
-		table.insert(areas, area)
-	end
-
-	return areas
-end
-
-function Validation.GetArea(point: Vector3): BasePart?
-	local areas: { BasePart } = Validation.GetAreas()
-
-	for _, area: BasePart in areas do
-		local isInArea: boolean = Validation.IsPointInArea(point, area)
-		if not (isInArea) then continue end
-
-		return area
-	end
-
-	return nil
-end
-
-function Validation.IsPointInArea(point: Vector3, area: BasePart): boolean
-	local areaCF: CFrame = area.CFrame
-	local areaSize: Vector3 = area.Size
-
-	local relativePoint: Vector3 = areaCF:PointToObjectSpace(point)
-	local halfSize: Vector3 = areaSize / 2
-
-	local offsetX: number = math.abs(relativePoint.X)
-	local offsetZ: number = math.abs(relativePoint.Z)
-	local height: number = relativePoint.Y
-
-	local maxOffsetX: number = halfSize.X + BOUNDS_EPSILON
-	local maxOffsetZ: number = halfSize.Z + BOUNDS_EPSILON
-	local minHeight: number = -halfSize.Y - BOUNDS_EPSILON
-	local maxHeight: number = halfSize.Y + AREA_HEIGHT + BOUNDS_EPSILON
-
-	local isInArea: boolean =
-		offsetX <= maxOffsetX
-		and offsetZ <= maxOffsetZ
-		and height >= minHeight
-		and height <= maxHeight
-
-	return isInArea
-end
-
-function Validation.HasValidBoundaries(toCheck: Instance | { Instance }): boolean
-	local group: { Instance } = GetGroup(toCheck)
-	local parts: { BasePart } = GetGroupParts(group)
-
-	for _, part: BasePart in parts do
-		local canQuery: boolean = part.CanQuery
-		if not (canQuery) then continue end
-
-		local CF: CFrame = part.CFrame
-		local size: Vector3 = part.Size
-		local sizeHalf: Vector3 = size / 2
-
-		for signX: number = -1, 1, 2 do
-			for signY: number = -1, 1, 2 do
-				for signZ: number = -1, 1, 2 do
-					local cornerSign: Vector3 = Vector3.new(signX, signY, signZ)
-					local worldCorner: Vector3 = CF:PointToWorldSpace(sizeHalf * cornerSign)
-					local area: BasePart? = Validation.GetArea(worldCorner)
-
-					if not (not area) then continue end
-
-					return false
-				end
-			end
-		end
-	end
-
-	return true
-end
-
 function Validation.HasValidOverlap(toCheck: Instance | { Instance }): boolean
 	if CAN_OVERLAP_WITH_OTHER_PARTS then return true end
 
@@ -176,10 +91,7 @@ function Validation.HasValidPlacement(toCheck: (Instance | { Instance })?): bool
 	if not toCheck then return false end
 
 	local hasValidOverlap: boolean = Validation.HasValidOverlap(toCheck)
-	if not hasValidOverlap then return false end
-
-	local hasValidBoundaries: boolean = Validation.HasValidBoundaries(toCheck)
-	return hasValidBoundaries
+	return hasValidOverlap
 end
 
 function Validation.ReadPlaceInfo(arguments: any): PlaceInfo?
@@ -212,11 +124,6 @@ function Validation.ReadPlaceInfo(arguments: any): PlaceInfo?
 		)
 	then
 		return nil end
-
-	local pos: Vector3 = CF.Position
-	local area: BasePart? = Validation.GetArea(pos)
-
-	if not area then return nil end
 
 	local placeInfo: PlaceInfo = {
 		Object = object,

@@ -144,28 +144,6 @@ return {
 			else math.floor(number / unit + 0.5) * unit
 	end,
 
-	SnapToEdges = function(
-		number: number,
-		snapped: number,
-		limit: NumberRange
-	): number
-		local minLimit: number, maxLimit: number = limit.Min, limit.Max
-		local nearest: number = snapped
-
-		local nearestDistance: number = math.abs(number - nearest)
-		local minDistance: number = math.abs(number - minLimit)
-		local maxDistance: number = math.abs(number - maxLimit)
-
-		if minDistance < nearestDistance then
-			nearest = minLimit
-			nearestDistance = minDistance
-		end
-
-		if maxDistance < nearestDistance then nearest = maxLimit end
-
-		return nearest
-	end,
-
 	SnapToTravel = function(
 		number: number,
 		limit: NumberRange,

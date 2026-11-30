@@ -1,4 +1,3 @@
-local UserInputS = game:GetService("UserInputService")
 local RepS = game:GetService("ReplicatedStorage")
 
 local modules = script:FindFirstAncestor("Modules")
@@ -19,13 +18,8 @@ local Validation = require(shared.Modules.Validation)
 local Snapping = require(internal.Snapping)
 local Preview = require(internal.Preview)
 
-local camera: Camera = workspace.CurrentCamera
-
 const GRID_UNIT: number = Settings.GridUnit
 const ROTATION_UNIT: number = Settings.RotationUnit
-
-const AREA_TAG: string = Settings.AreaTag
-const AREA_HEIGHT: number = Settings.AreaHeight
 
 const LERP_SPEED: number = Settings.LerpSpeed
 const EPSILON: number = 1e-4
@@ -93,92 +87,20 @@ function PlacingService.GetLimits(rangeX: NumberRange, rangeZ: NumberRange): (Nu
 	return limitX, limitZ
 end
 
-function PlacingService.GetAreaLimits(area: BasePart): (NumberRange, NumberRange)
-	local areaSize: Vector3 = area.Size
-
-	local halfX: number = areaSize.X / 2
-	local halfZ: number = areaSize.Z / 2
-
-	local rangeX: NumberRange = NumberRange.new(-halfX, halfX)
-	local rangeZ: NumberRange = NumberRange.new(-halfZ, halfZ)
-	local limitX: NumberRange, limitZ: NumberRange = PlacingService.GetLimits(rangeX, rangeZ)
-
-	return limitX, limitZ
-end
-
-function PlacingService.GetHit(): (RaycastResult?, Vector3?)
+function PlacingService.GetHit(): RaycastResult?
 	local raycastParams: RaycastParams? = PlacingService.RaycastParams
 	if not raycastParams then return nil end
 
 	local raycastResult: RaycastResult? = Utility.General.GetMouseResult(raycastParams)
-	local hitPos: Vector3? = if raycastResult then raycastResult.Position else nil
-	local hitArea: BasePart? = if hitPos then Validation.GetArea(hitPos) else nil
-
-	if
-		raycastResult
-		and hitPos
-		and hitArea
-	then
-		PlacingService._Area = hitArea
-		return raycastResult, hitPos
-	end
-
-	local areas: { BasePart } = Validation.GetAreas()
-	local area: BasePart? = PlacingService._Area or areas[1]
-
-	if not area then return nil end
-
-	local areaCF: CFrame = area.CFrame
-	local areaSize: Vector3 = area.Size
-
-	local topCF: CFrame = areaCF * CFrame.new(0, areaSize.Y / 2, 0)
-	local topPos: Vector3 = topCF.Position
-	local upVector: Vector3 = topCF.UpVector
-
-	local mousePos: Vector2 = UserInputS:GetMouseLocation()
-	local ray: Ray = camera:ViewportPointToRay(mousePos.X, mousePos.Y)
-
-	local rayOrigin: Vector3 = ray.Origin
-	local rayDirection: Vector3 = ray.Direction
-	local facing: number = rayDirection:Dot(upVector)
-
-	if facing > -EPSILON then return nil end
-
-	local distance: number = (topPos - rayOrigin):Dot(upVector) / facing
-	local planePos: Vector3 = rayOrigin + rayDirection * distance
-
-	local localPos: Vector3 = topCF:PointToObjectSpace(planePos)
-	local localX: number = localPos.X
-	local localZ: number = localPos.Z
-
-	local limitX: NumberRange, limitZ: NumberRange = PlacingService.GetAreaLimits(area)
-
-	local clampedX: number = math.clamp(localX, limitX.Min, limitX.Max)
-	local clampedZ: number = math.clamp(localZ, limitZ.Min, limitZ.Max)
-
-	local clampedLocalPos: Vector3 = Vector3.new(clampedX, AREA_HEIGHT, clampedZ)
-	local downOrigin: Vector3 = topCF:PointToWorldSpace(clampedLocalPos)
-	local downDirection: Vector3 = upVector * -AREA_HEIGHT * 2
-	local downRaycastResult: RaycastResult? = workspace:Raycast(downOrigin, downDirection, raycastParams)
-
-	if not downRaycastResult then return nil end
-
-	local targetPos: Vector3 = downRaycastResult.Position
-	return downRaycastResult, targetPos
+	return raycastResult
 end
 
 function PlacingService.GetTargetCFrame(): CFrame?
 	local preview: Instance? = PlacingService.GetPreview()
 	if not preview then return nil end
 
-	local raycastResult: RaycastResult?, targetPos: Vector3? = PlacingService.GetHit()
-
-	if not (
-		raycastResult
-		and targetPos
-		)
-	then
-		return nil end
+	local raycastResult: RaycastResult? = PlacingService.GetHit()
+	if not raycastResult then return nil end
 
 	local hitInstance: Instance = raycastResult.Instance
 	local hitPos: Vector3 = raycastResult.Position
@@ -202,21 +124,24 @@ function PlacingService.GetTargetCFrame(): CFrame?
 	local snapRightVector: Vector3, snapLookVector: Vector3, sizeX: number, sizeZ: number =
 		Snapping.GetSnapAxes(surfaceCF, rotationCF, size)
 
+	local objectsFolder: Folder = workspace.Objects
+	local isObject: boolean = hitInstance:IsDescendantOf(objectsFolder)
+
 	local hitUpVector: Vector3 = gridCF.UpVector
 	local facingUp: number = normal:Dot(hitUpVector)
-	local isOnArea: boolean =
-		hitInstance:HasTag(AREA_TAG)
+	local isOnGrid: boolean =
+		not isObject
 		and facingUp > 1 - EPSILON
 
 	local gridPos: Vector3 = gridCF.Position
 	local faceRangeU: NumberRange?
 	local faceRangeV: NumberRange?
 
-	if not isOnArea then
+	if not isOnGrid then
 		gridPos, faceRangeU, faceRangeV = Snapping.GetFaceRanges(hitInstance, hitPos, gridPos, surfaceCF)
 	end
 
-	local relativePos: Vector3 = targetPos - gridPos
+	local relativePos: Vector3 = hitPos - gridPos
 
 	local height: number = relativePos:Dot(upVector)
 	local tangentU: number = relativePos:Dot(rightVector)
@@ -232,15 +157,7 @@ function PlacingService.GetTargetCFrame(): CFrame?
 	local snappedTangentU: number = snappedOffset:Dot(rightVector)
 	local snappedTangentV: number = snappedOffset:Dot(lookVector)
 
-	if isOnArea then
-		local limitX: NumberRange, limitZ: NumberRange = PlacingService.GetAreaLimits(hitInstance)
-
-		local clampedTangentU: number = math.clamp(snappedTangentU, limitX.Min, limitX.Max)
-		local clampedTangentV: number = math.clamp(snappedTangentV, limitZ.Min, limitZ.Max)
-
-		snappedTangentU = Snapping.SnapToEdges(tangentU, clampedTangentU, limitX)
-		snappedTangentV = Snapping.SnapToEdges(tangentV, clampedTangentV, limitZ)
-	elseif
+	if
 		faceRangeU
 		and faceRangeV
 	then
@@ -273,14 +190,9 @@ function PlacingService.SetPreview(instance: Instance)
 
 	local raycastParams: RaycastParams = RaycastParams.new()
 	local params: Params = ParamsBuilder.new(raycastParams)
-	local areas: { BasePart } = Validation.GetAreas()
 
 	params:Include(workspace.Objects)
 	params:Include(workspace.Other)
-
-	for _, area: BasePart in areas do
-		params:Include(area)
-	end
 
 	PlacingService.RaycastParams = raycastParams
 	PlacingService._Params = params
@@ -372,7 +284,6 @@ function PlacingService.Cancel()
 
 	PlacingService._Preview = nil
 	PlacingService._Params = nil
-	PlacingService._Area = nil
 	PlacingService._RotationCFrame = nil
 	PlacingService._CornersInPivot = nil
 	PlacingService._Size = nil

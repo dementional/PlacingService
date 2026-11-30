@@ -3,14 +3,10 @@ local RepS = game:GetService("ReplicatedStorage")
 local shared = RepS.Shared
 local events = RepS.Events
 
-local Settings = require(shared.Settings)
-
 local Validation = require(shared.Modules.Validation)
 
 local remotes: Folder = events.Remotes
 local placeRemote: RemoteEvent = remotes.Place
-
-const AREA_TAG: string = Settings.AreaTag
 
 type PlaceInfo = Validation.PlaceInfo
 
@@ -31,10 +27,3 @@ placeRemote.OnServerEvent:Connect(function(player: Player, arguments: any)
 
 	newObject:Destroy()
 end)
-
-do
-	local otherFolder: Folder = workspace.Other
-	local baseplate: BasePart = otherFolder.Baseplate
-
-	baseplate:AddTag(AREA_TAG)
-end

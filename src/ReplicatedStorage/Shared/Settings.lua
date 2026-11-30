@@ -9,9 +9,6 @@ return {
 	GridUnit = 1,
 	RotationUnit = 15,
 
-	AreaTag = "PlacingArea",
-	AreaHeight = 64,
-
 	RotateY = Enum.KeyCode.R,
 	Cancel = Enum.KeyCode.X
 }
